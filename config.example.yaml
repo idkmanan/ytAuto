@@ -1,0 +1,69 @@
+# ytAuto config — copy to config.yaml and edit.
+
+channel:
+  niche: "Entrepreneurship / B2B"
+  # Used in LLM prompts to bias toward relevant clips.
+  audience_description: |
+    Aspiring founders, indie hackers, and SaaS operators (ages 22-40).
+    They want tactical, actionable advice — not motivational fluff.
+    They love specific numbers, contrarian takes, and behind-the-scenes stories.
+  branding:
+    handle: "@yourchannel"
+    # Disclaimer auto-appended to every description.
+    # Available placeholders: {source_url}, {source_title}
+    credit_template: "Full episode: {source_title}\n{source_url}\n\nClipped & shared with permission. Subscribe for daily founder takes."
+
+# Source content channels/playlists. ytauto will check for new videos when you run `ytauto run`.
+sources:
+  # - type: channel
+  #   url: "https://www.youtube.com/@MyFirstMillionPod"
+  #   max_per_run: 1
+  # - type: playlist
+  #   url: "https://www.youtube.com/playlist?list=..."
+  #   max_per_run: 1
+
+# Pipeline tuning.
+pipeline:
+  whisper_model: "base.en"        # tiny.en | base.en | small.en | medium.en
+  whisper_device: "cpu"            # cpu | cuda
+  clips_per_source: 6              # how many viral candidates to extract
+  clip_min_seconds: 25
+  clip_max_seconds: 45             # YouTube Shorts max is 60s; we cap at 45 for tighter pacing
+  caption_style: "viral"           # viral | minimal
+  reframe_smoothing: 0.85          # 0..1; higher = smoother camera, less reactive
+
+# Upload safety.
+upload:
+  daily_limit: 1                   # start at 1/day; raise once analytics confirm retention
+  default_visibility: "public"     # public | unlisted | private
+  category_id: 22                  # 22 = People & Blogs (good fit for biz commentary)
+  hashtag_pool:
+    - "#shorts"
+    - "#entrepreneur"
+    - "#founder"
+    - "#startup"
+    - "#saas"
+    - "#indiehacker"
+    - "#business"
+  jitter_minutes: 20               # randomize upload time +/- this many minutes
+
+# Autonomous source discovery (used by `ytauto discover` / `ytauto auto`).
+# Discovery uses yt-dlp's `ytsearch` so it doesn't burn YouTube Data API quota.
+discovery:
+  queries:
+    - "founder interview podcast 2026"
+    - "saas founder story"
+    - "indie hacker interview"
+  results_per_query: 15
+  min_views_per_hour: 50           # velocity floor (views / hours_since_upload)
+  max_age_days: 14                 # ignore videos older than this
+  min_duration_seconds: 1200       # 20 min — typical podcast floor
+  max_duration_seconds: 14400      # 4 hr ceiling
+  allowed_channels: []             # optional: ['@MyFirstMillionPod', ...]
+
+# Phase-2 analytics ingestion (used by `ytauto pull-metrics`).
+analytics:
+  max_age_days: 30                 # stop polling clips older than this
+
+# Cleanup.
+retention_days: 14

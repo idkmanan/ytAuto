@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ytauto"
+version = "0.1.0"
+description = "Semi-auto YouTube Shorts factory for clip-repurposing"
+requires-python = ">=3.11"
+dependencies = [
+  "typer>=0.12",
+  "rich>=13.7",
+  "pydantic>=2.6",
+  "pyyaml>=6.0",
+  "python-dotenv>=1.0",
+  "yt-dlp>=2024.10.0",
+  "faster-whisper>=1.0",
+  "groq>=0.11",
+  # 0.10.30+ has a broken `mp.solutions` attribute on some Python builds;
+  # pin to the last known-good version.
+  "mediapipe>=0.10,<0.10.30",
+  "opencv-python>=4.9",
+  "numpy>=1.26",
+  "google-api-python-client>=2.130",
+  "google-auth-httplib2>=0.2",
+  "google-auth-oauthlib>=1.2",
+]
+
+[project.scripts]
+ytauto = "ytauto.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]

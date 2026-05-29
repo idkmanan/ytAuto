@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets — DO NOT COMMIT
+.env
+client_secret.json
+data/youtube_token.json
+config.yaml
+
+# Data artifacts
+data/sources/
+data/transcripts/
+data/clips/
+data/processed/
+data/intros/
+data/final/
+data/cron.log
+data/queue.json
+
+# Editor
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Models cache
+.cache/
+models/
