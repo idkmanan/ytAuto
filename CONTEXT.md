@@ -5,7 +5,7 @@
 > the codebase relies on. Update this file whenever architecture, module
 > responsibilities, data shapes, CLI commands, or external dependencies change.
 >
-> Last updated: 2026-05-28 (Phase 1+2: autonomous loop + analytics ingestion added)
+> Last updated: 2026-05-29 (Phase 1+2+quality: reframe overhaul, single-pass encode, compilation mode added)
 
 ---
 
@@ -68,7 +68,9 @@ ytAuto/
     ├── transcribe.py      # faster-whisper word-level transcription
     ├── detect.py          # Groq LLM viral-moment detection + repair/clamp
     ├── clip.py            # ffmpeg frame-accurate cut
-    ├── reframe.py         # MediaPipe face track → ffmpeg 9:16 crop + zoom    ├── captions.py         # ASS subtitle generation + ffmpeg burn
+    ├── reframe.py         # MediaPipe face track → ffmpeg 9:16 crop + zoom
+    ├── compile.py         # ffmpeg xfade concatenation for montage compilations
+    ├── captions.py         # ASS subtitle generation + ffmpeg burn
     ├── metadata.py         # build YouTube title/description/tags
     ├── upload.py          # YouTube Data API v3 OAuth + resumable upload
     ├── queue.py           # Pydantic-backed JSON review queue
@@ -87,7 +89,9 @@ ytAuto/
 - Loads `config.yaml` (optional — defaults to empty dict) and `.env` via
   `python-dotenv`.
 - Pydantic models: `Config`, `ChannelConfig`, `Branding`, `SourceConfig`,
-  `PipelineConfig`, `UploadConfig`.
+  `PipelineConfig` (now includes `compilation`, `compilation_total_seconds`,
+  `compilation_min_clips`, `compilation_segment_min`, `compilation_segment_max`),
+  `UploadConfig`.
 - Secrets injected from env: `GROQ_API_KEY`, `GROQ_MODEL`
   (default `llama-3.3-70b-versatile`), `LOG_LEVEL`.
 - `ensure_data_dirs()` creates `sources/`, `transcripts/`, `clips/`,
@@ -176,25 +180,43 @@ ytAuto/
 
 - **Constants:** `TARGET_W=1080`, `TARGET_H=1920`,
   `HOOK_ZOOM_DURATION=1.5s`, `HOOK_ZOOM_AMOUNT=0.06` (6%).
+  `SAMPLE_EVERY=0.2s`, `MAX_KEYFRAMES=60`, `DEAD_ZONE=0.04`,
+  `CROP_EDGE_MARGIN=0.10`.
 - **Algorithm:**
   1. `_track_face_centers`: cv2 + MediaPipe `FaceDetection(model_selection=1)`.
-     Sample every ~0.4s, pick the largest face per sample, store normalized
-     X-center. Sticky tracking: when a sample has no face, hold the last X.
-  2. `_smooth`: EMA with `alpha = cfg.pipeline.reframe_smoothing` (default
-     0.85; **alpha is "retention", higher = smoother / less reactive**).
-  3. `_build_crop_expr`:
+     Sample every ~0.2s (was 0.4s), pick the largest face per sample, store
+     normalized X-center. Sticky tracking: when a sample has no face, hold
+     the last X.
+  2. `_smooth_ema`: EMA with `alpha = cfg.pipeline.reframe_smoothing` (default
+     now **0.3**; was 0.85). Lower alpha means the crop follows the speaker
+     responsively rather than lagging behind.
+  3. `_apply_dead_zone`: prevents tiny face movements (breathing, nodding,
+     glancing) from shifting the crop. Only updates the anchor point when
+     the face moves more than `DEAD_ZONE` (4% of frame width) from the
+     previous anchor.
+  4. `_apply_edge_cushion`: quadratically pushes face centers away from the
+     outer 8% of the frame so the crop has built-in breathing room and the
+     speaker's face isn't at the literal edge of the output.
+  5. `_build_crop_expr`:
      - 9:16 width from a 16:9 source: `crop_w = src_h * 9/16`. If the source
        is already narrower, use full `src_w`.
-     - Builds a **piecewise-linear** ffmpeg expression for crop X over time
-       using nested `if(lt(t,Ti),...)`. (Earlier step-function version made
-       camera look like 2.5fps — fixed.)
-     - Caps keyframes at 30 (every Nth) to keep the expression evaluator fast.
-     - Holds the first keyframe X for any t < t0 (skipped when t0 ≈ 0 since
-       ffmpeg `t` is never negative).
+     - Builds a **Catmull-Rom cubic spline** ffmpeg expression for crop X
+       over time using nested `if(lt(t,Ti),...)`. C¹ continuous — no velocity
+       jumps at keyframe boundaries (was piecewise-linear which caused a
+       perceptible lurch every ~1.5s).
+     - Caps keyframes at **60** (was 30) for finer-grained camera motion.
+     - Evaluated via Horner's method: `((a3*τ + a2)*τ + a1)*τ + a0` for
+       compact expression size.
+     - Falls back to linear interpolation when ≤2 keyframes.
+     - CROP_EDGE_MARGIN clamps the crop left position so the face center
+       stays at least 10% from the crop window edge.
      - **Comma-escape gotcha**: ffmpeg uses `,` as filter separator; commas
        *inside* `if(...)` args must be `\\,`-escaped.
-  4. Filter chain: `crop=W:H:Xexpr:0` → scale to 1080x1920 with
+  6. Filter chain: `crop=W:H:Xexpr:0` → scale to 1080x1920 with
      `force_original_aspect_ratio=decrease` + black pad → hook zoom-in.
+- **`compute_reframe_filter(clip_path, smoothing)`** — new function that
+  returns the filter graph string without running ffmpeg. Used by the
+  pipeline for single-pass reframe+captions.
 - **Hook zoom-in** filter (`HOOK_ZOOM_FILTER`): time-varying `scale=…eval=frame:flags=bicubic`
   followed by a centered `crop=1080:1920`. Single-quoted size expressions
   protect commas inside `max()` (do **not** add backslashes — they pass
@@ -219,6 +241,12 @@ ytAuto/
   → yellow color + a 90ms pop scale to 122% (the snappy "viral" feel).
 - After the last word's active period, holds the chunk briefly with no
   highlight.
+- **`burn_captions` now accepts `pre_vf` and `offset` parameters:**
+  - `pre_vf`: optional video filter string applied *before* subtitles (used
+    for single-pass reframe+captions in the pipeline — one ffmpeg call instead
+    of two separate re-encodes).
+  - `offset`: shifts all ASS timestamps by the given number of seconds (used
+    in compilation mode so each segment's captions align after concatenation).
 - **ffmpeg path-escaping workaround:** subtitle paths on Windows/with colons
   break the `subtitles=` filter. We `cd` into the ASS file's directory and
   reference by basename.
@@ -265,20 +293,34 @@ ytAuto/
 
 `process_url(cfg, url) -> list[int]` — returns IDs of clips that **completed successfully**. Failed clips are still added to the queue with `Status.FAILED` but are excluded from the return list.
 
-1. `ensure_data_dirs()`.
-2. **De-dup**: `Queue.already_processed(url)` → skip.
-3. **Download** → `(source_path, info)`.
-4. **Transcribe** → JSON path.
-5. **Detect** → list of clip dicts (already validated/clamped).
-6. For first `cfg.pipeline.clips_per_source` candidates:
-   - `queue.add(...)` immediately (status `PROCESSED` as a transient init).
-   - **Try**: `extract_clip` → `reframe_to_vertical` → `burn_captions` → set
-     `processed_path` AND `final_path` (== captioned mp4) AND status
-     `READY`; append to `new_ids`.
-   - **Except**: log + set status `FAILED`.
-   - **Finally**: `queue.save()` (so partial progress is durable).
+**Two modes:**
 
-### 3.12 `cli.py` — Typer commands
+1. **Single-clip mode (default):** Each LLM candidate → one upload-ready Short.
+   - `extract_clip` → `compute_reframe_filter` + `burn_captions(pre_vf=...)`
+     in a **single pass** (was two separate re-encodes). The reframe filter
+     graph is computed but applied during caption burn, saving one encode cycle.
+   - Each clip lands in the queue with status `READY`.
+
+2. **Compilation mode** (`pipeline.compilation = true`):
+   - `_select_non_overlapping`: picks the best non-overlapping clips whose
+     total duration fits within `compilation_total_seconds`.
+   - Each segment: `extract_clip` → `compute_reframe_filter` +
+     `burn_captions(pre_vf=..., offset=cumulative)` — captions are timestamp-
+     shifted so they align after concatenation.
+   - `concat_with_transitions` stitches all segments with 0.5s crossfade
+     using ffmpeg's `xfade` filter.
+   - A single queue item is created for the compiled montage.
+
+### 3.12 `compile.py` — ffmpeg xfade concatenation
+
+- `concat_with_transitions(clip_paths, fade_duration=0.5) -> Path`
+- Uses ffmpeg's `xfade=transition=fade:duration=0.5:offset=…` filter to
+  crossfade adjacent clips.
+- Computes offsets from `ffprobe_duration()` for each input clip.
+- Cached via content hash of the concatenated input paths.
+- Falls back to a single input clip when `len(clip_paths) == 1`.
+
+### 3.13 `cli.py` — Typer commands
 
 | Command | Behavior |
 |---|---|
@@ -296,7 +338,7 @@ ytAuto/
 | `ytauto clean` | Removes artifact files for `UPLOADED`/`SKIPPED` items older than `cfg.retention_days`. |
 | `ytauto status` | One-line health: niche, sources count, queue counts. Warns if `GROQ_API_KEY` missing or no `youtube_token.json`. |
 
-### 3.13 `discover.py` — autonomous source discovery (Phase 1)
+### 3.14 `discover.py` — autonomous source discovery (Phase 1)
 
 - Uses **yt-dlp's `ytsearch`** (not the YouTube Data API) so discovery costs zero quota.
 - Two-stage extraction: list URLs cheaply (`extract_flat="in_playlist"`), then re-extract each for full metadata (`view_count`, `upload_date`, `duration`, `channel_id`).
@@ -304,7 +346,7 @@ ytAuto/
 - **De-dup** via `data/candidates.json` (`{seen: [url, ...]}`) **plus** the queue's existing `already_processed` check. Only successfully-passing URLs are persisted to `seen` so a video that ages into the velocity threshold can still be picked up later.
 - Returns hits sorted by velocity (views/hour) descending.
 
-### 3.14 `analytics.py` — YouTube Analytics API v2 (Phase 2)
+### 3.15 `analytics.py` — YouTube Analytics API v2 (Phase 2)
 
 - Reuses `upload._get_credentials()` (single token, multi-scope).
 - Adds scope `https://www.googleapis.com/auth/yt-analytics.readonly` to the SCOPES list — **users upgrading from Phase-1 must re-run `ytauto auth`** because the existing token doesn't grant analytics.
@@ -314,7 +356,7 @@ ytAuto/
 - Pulls skip clips older than `cfg.analytics.max_age_days` (default 30).
 - Single failed query (e.g. video private/deleted) doesn't kill the batch — logged + skipped.
 
-### 3.15 `utils.py`
+### 3.16 `utils.py`
 
 - `get_logger(name)`: configures Rich-handler logging once
   (`_log_configured` global guard).
@@ -377,6 +419,9 @@ See `config.example.yaml`. Key sections:
   clip_min_seconds, clip_max_seconds, caption_style,
   reframe_smoothing}` — default `clip_max_seconds` is **45** (was 58 when
   the intro layer existed; tightened for snappier Shorts pacing).
+  `reframe_smoothing` default is now **0.3** (was 0.85) — less lag.
+  Compilation mode fields: `compilation`, `compilation_total_seconds`,
+  `compilation_min_clips`, `compilation_segment_min`, `compilation_segment_max`.
 - `upload.{daily_limit, default_visibility, category_id, hashtag_pool,
   jitter_minutes}` — **default `daily_limit` is now 1** (ramp gradually).
 - `discovery.{queries, results_per_query, min_views_per_hour, max_age_days,
@@ -395,7 +440,9 @@ See `config.example.yaml`. Key sections:
 2. **Re-encode, don't stream-copy.** All ffmpeg passes use `libx264 -preset
    medium -crf 18 -c:a aac -b:a 192k -movflags +faststart`. CRF 18 is
    roughly visually lossless and worth the speed tradeoff because outputs
-   are re-encoded multiple times in the chain.
+   are re-encoded multiple times in the chain. Since the reframe overhaul,
+   reframe + captions are combined into a single pass, reducing total
+   encodes from 3 per clip to 2.
 3. **Lazy imports for optional/heavy deps.** `mediapipe` is imported inside
    `_track_face_centers`, `faster_whisper.WhisperModel` inside `_get_model`.
 4. **Queue is the single source of truth.** Every state change goes through
@@ -405,6 +452,8 @@ See `config.example.yaml`. Key sections:
    is the de-dup. To force re-run, manually delete the items.
 6. **EMA `alpha` is retention, not response.** In `_smooth`, higher alpha =
    smoother / less reactive camera. (Counterintuitive but documented.)
+   Default changed from 0.85 to 0.3 in the reframe overhaul for responsive
+   face tracking.
 7. **`ffmpeg` filter commas inside expression args must be escaped.**
    See `reframe.py::_build_crop_expr` — `x_expr.replace(",", "\\,")`.
    *Conversely*, inside the hook-zoom filter we use single-quoted size
@@ -468,7 +517,15 @@ Cron wrappers:
 - **ffmpeg subtitle filter path escaping** is hostile on Windows / paths
   with colons → `cd` into ASS's parent directory and reference by basename.
 - **Step-function camera pan looks like 2.5fps** → switched to piecewise-
-  linear interpolation between keyframes, capped at 30.
+  linear interpolation between keyframes, capped at 30. **Further improved:
+  Catmull-Rom spline (C¹ continuous, no velocity jumps) with cap raised to
+  60 keyframes for finer camera motion.**
+- **Catmull-Rom expression size:** 60 keyframes → 59 cubic segments, each
+  ~80 chars via Horner's method → ~4700 chars total, well within ffmpeg's
+  expression limit.
+- **Edge cushion** (`_apply_edge_cushion` at `CROP_EDGE_MARGIN=0.10`)
+  prevents the speaker from being at the literal edge of the crop — face
+  centres within 8% of frame edge are quadratically pushed inward.
 - **`-ss` before `-i`** for seeking + re-encoding to guarantee
   frame-accurate cuts.
 - **`groq` JSON mode** (`response_format={"type":"json_object"}`) — but we
@@ -484,6 +541,8 @@ Cron wrappers:
 - [x] **Phase 1: autonomous loop** — `discover` + `auto` commands, daily limit, no-intro path.
 - [x] **Phase 2: analytics ingestion** — per-clip `MetricSnapshot` time-series.
 - [ ] **Phase 3: feedback loop** — score clips by retention/CTR, aggregate by source/channel, bias `discover` ranking via multi-armed bandit (Thompson sampling).
+- [x] **Quality: reframe overhaul** — Catmull-Rom spline, edge cushion, dead zone, responsive smoothing (0.3).
+- [x] **Compilation montage mode** — multi-clip crossfade stitching into 45s shorts.
 - [ ] Quality gate (Groq rescore pass) before READY in `auto`.
 - [ ] Speaker diarization (WhisperX) for multi-host podcasts.
 - [ ] B-roll insertion for high-energy moments.

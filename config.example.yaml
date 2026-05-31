@@ -30,7 +30,13 @@ pipeline:
   clip_min_seconds: 25
   clip_max_seconds: 45             # YouTube Shorts max is 60s; we cap at 45 for tighter pacing
   caption_style: "viral"           # viral | minimal
-  reframe_smoothing: 0.85          # 0..1; higher = smoother camera, less reactive
+  reframe_smoothing: 0.3           # 0..1; lower = more responsive to face movement
+  # Compilation mode: stitch top clips into a single 45-second montage
+  compilation: false
+  compilation_total_seconds: 45   # target total duration
+  compilation_min_clips: 3        # minimum segments to bother compiling
+  compilation_segment_min: 8      # per-segment min duration
+  compilation_segment_max: 18     # per-segment max duration
 
 # Upload safety.
 upload:

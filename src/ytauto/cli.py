@@ -35,10 +35,24 @@ def auth() -> None:
 
 
 @app.command()
-def process(url: str) -> None:
+def process(
+    url: str,
+    mode: str = typer.Option(
+        "auto", "--mode", "-m",
+        help="Output mode: auto (use config) | single | compilation.",
+    ),
+    force: bool = typer.Option(
+        False, "--force", "-f",
+        help="Bypass the already-processed de-dup check (e.g. for A/B comparing modes).",
+    ),
+) -> None:
     """Process a single source URL end-to-end (no upload)."""
     cfg = load_config()
-    ids = process_url(cfg, url)
+    mode_arg = None if mode == "auto" else mode
+    if mode_arg not in (None, "single", "compilation"):
+        console.print(f"[red]Invalid --mode {mode!r}. Use auto | single | compilation.[/]")
+        raise typer.Exit(2)
+    ids = process_url(cfg, url, mode=mode_arg, force=force)
     if ids:
         console.print(f"\n[bold green]Done.[/] Added clips: {ids}")
         console.print("Next: [cyan]ytauto queue[/] to review, then [cyan]ytauto upload[/].")
@@ -266,6 +280,11 @@ def auto(
     dry_run: bool = typer.Option(False, "--dry-run", help="Print plan, don't execute."),
     skip_discover: bool = typer.Option(False, "--no-discover",
                                        help="Don't search for new sources; only drain queue."),
+    mode: str = typer.Option(
+        "auto", "--mode", "-m",
+        help="Per-run output mode: auto (use config) | single | compilation. "
+             "Only affects sources processed during *this* run.",
+    ),
 ) -> None:
     """Daily autonomous loop: discover → process → mark-ready → upload.
 
@@ -279,6 +298,11 @@ def auto(
     cfg = load_config()
     ensure_data_dirs()
     q = Queue.load()
+
+    mode_arg = None if mode == "auto" else mode
+    if mode_arg not in (None, "single", "compilation"):
+        console.print(f"[red]Invalid --mode {mode!r}. Use auto | single | compilation.[/]")
+        raise typer.Exit(2)
 
     today = datetime.now(timezone.utc).date()
     today_count = sum(
@@ -335,7 +359,7 @@ def auto(
     # Execute.
     for url in plan_process:
         try:
-            new_ids = process_url(cfg, url)
+            new_ids = process_url(cfg, url, mode=mode_arg)
             # Take the first successful clip; leave the rest as PROCESSED
             # for future days.
             if new_ids:

@@ -27,6 +27,7 @@ data/intros/
 data/final/
 data/cron.log
 data/queue.json
+data/candidates.json
 
 # Editor
 .vscode/

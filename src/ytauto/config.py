@@ -42,7 +42,13 @@ class PipelineConfig(BaseModel):
     clip_min_seconds: int = 25
     clip_max_seconds: int = 45
     caption_style: Literal["viral", "minimal"] = "viral"
-    reframe_smoothing: float = 0.85
+    reframe_smoothing: float = 0.3
+    # Compilation mode: stitch multiple short clips into a single 45s short
+    compilation: bool = False
+    compilation_total_seconds: int = 45
+    compilation_min_clips: int = 3
+    compilation_segment_min: int = 8
+    compilation_segment_max: int = 18
 
 
 class UploadConfig(BaseModel):

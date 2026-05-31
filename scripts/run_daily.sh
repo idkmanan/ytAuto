@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Daily cron wrapper. Call from crontab.
-# Example: 0 6 * * * /home/manan/ytAuto/scripts/run_daily.sh
+# Autonomous daily run: discover → process → upload (with jitter).
+# Call from crontab once daily. Example:
+#   0 6 * * * /home/manan/ytAuto/scripts/run_daily.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source .venv/bin/activate
-ytauto run
+export PYTHONPATH="${PWD}/src"
+exec python3 -m ytauto.cli auto

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Jittered upload wrapper for cron.
-# Example: 15 9,14,19 * * * /home/manan/ytAuto/scripts/upload_jittered.sh
+# Standalone jittered upload — useful as a second cron slot if you
+# want multiple upload windows in a day. Example:
+#   15 9,14,19 * * * /home/manan/ytAuto/scripts/upload_jittered.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source .venv/bin/activate
-ytauto upload --jitter
+export PYTHONPATH="${PWD}/src"
+exec python3 -m ytauto.cli upload --jitter
