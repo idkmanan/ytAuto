@@ -16,9 +16,8 @@ dependencies = [
   "yt-dlp>=2024.10.0",
   "faster-whisper>=1.0",
   "groq>=0.11",
-  # 0.10.30+ has a broken `mp.solutions` attribute on some Python builds;
-  # pin to the last known-good version.
-  "mediapipe>=0.10,<0.10.30",
+  # Face tracking uses OpenCV DNN module. Model files are auto-downloaded
+  # to data/models/ on first run.
   "opencv-python>=4.9",
   "numpy>=1.26",
   "google-api-python-client>=2.130",
